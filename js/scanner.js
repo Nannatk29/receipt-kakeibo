@@ -208,9 +208,11 @@ export class LiveScanner {
     const med = hs[Math.floor(hs.length / 2)];
     // うまく読めていない行(倍角は高さが普通のこともあるので、信頼度で選ぶ)。
     // 画像の上端・下端で切れている行と、小さすぎる行は除き、信頼度の低い順に最大2行。
-    const tall = lines.filter((l) => l.bbox && l.confidence < 45 && l.bbox.y0 > 3 && l.bbox.y1 < H - 3
+    // 「余計言十 ¥1。ら27」のように合計らしき文字を含む崩れた行は、信頼度が中くらいでも優先して読み直す
+    const totalish = (l) => /(計|言十|言寺|釣|預)/.test(l.text) && !/(税|対象)/.test(l.text);
+    const tall = lines.filter((l) => l.bbox && (l.confidence < 45 || (l.confidence < 70 && totalish(l))) && l.bbox.y0 > 3 && l.bbox.y1 < H - 3
       && l.bbox.y1 - l.bbox.y0 > med * 0.8 && l.bbox.x1 - l.bbox.x0 > W * 0.3)
-      .sort((a, b) => a.confidence - b.confidence).slice(0, 2);
+      .sort((a, b) => (totalish(b) - totalish(a)) || (a.confidence - b.confidence)).slice(0, 2);
     for (const l of tall) {
       const y0 = Math.max(0, l.bbox.y0 - 4), y1 = Math.min(H, l.bbox.y1 + 4), h = y1 - y0;
       if (h < 8) continue;

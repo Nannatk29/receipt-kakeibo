@@ -321,3 +321,68 @@ test('紙の左右の端を見つける(文字の多い列を紙の外と誤認�
   const full = new Uint8Array(w * h).fill(225);
   assert.equal(paperBounds(full, w, h), null); // 紙が幅いっぱい
 });
+
+// ---- 3枚目の実レシート(同じ店の別のレシート)で見つかった問題 --------------------
+const real3 = [
+  L('ぐで領収書>       |', 75),
+  L('2026年11月28日(土)19:53 ルゲ1098| |', 85),
+  L('従業員No008177     資格者008177|', 83),
+  L('※AS V 強炭酸水1L', 48),
+  L('2]x単 85       \\170', 44),
+  L('(特売価格)', 92),
+  L('E新素肌感羽なし10枚*2', 77),
+  L('2]x単284       \\558', 48),
+  L('(特売価格)', 93),
+  L('SE フェミニンウォッシュ 絆,089', 73),
+  L('合計 守,827', 46),
+  L('(内10% 対象     \\1,657)', 84),
+  L('(内10%           \\150)', 92),
+  L('(内 8% 対象 \\170)', 62),
+  L('(内 8%            \\12) | |', 79),
+];
+
+test('実レシート3: 「10枚*2」で終わる品名を数量の行と取り違えず、次の数量行の金額と組み合わせる', () => {
+  const r = parseFrame(real3, today);
+  assert.deepEqual(r.items.map((i) => [i.name, i.price]), [
+    ['AS V 強炭酸水1L', 170], ['E新素肌感羽なし10枚*2', 558], ['SE フェミニンウォッシュ', 89],
+  ]);
+  assert.equal(r.items[2].lost, true);
+  assert.equal(r.items[2].lostUnit, 1000);
+  assert.equal(r.totalTail, 827); // 「合計 守,827」は千の位が読めていないので合計にはしない
+  assert.equal(r.total, null);
+});
+
+test('実レシート3: 2か所の読み違い(¥568→¥558、¥1,089→¥89)を合計と税率ごとの対象額で直す', () => {
+  const acc = new ReceiptAccumulator();
+  acc.addFrame(parseFrame(real3, today));
+  acc.addFrame(parseFrame(real3, today));
+  const s = acc.snapshot();
+  assert.equal(s.total, 1827);
+  assert.equal(s.match, true);
+  assert.equal(s.reconciled.kind, 'lead+digit');
+  assert.deepEqual(s.items.filter((i) => i.confirmed).map((i) => i.price), [170, 568, 1089]);
+});
+
+test('年月が欠けた日付の行(「28日(土)19:53 レゾゲ 1098」)のレジ番号を品目にしない', () => {
+  const r = parseFrame([L('28日(土)19:53 レゾゲ 1098'), L('19:53 レジ1098'), L('SE フェミニンウォッシュ   ¥1,089')], today);
+  assert.deepEqual(r.items.map((i) => i.price), [1089]);
+});
+
+test('合計の行が崩れた「ド ¥1  827」「f ド  1,827」は品目にしない', () => {
+  const r = parseFrame([L('ド ¥1        27'), L('f ド          ¥1,827'), L('E新素肌感羽なし   ¥568')], today);
+  assert.deepEqual(r.items.map((i) => i.price), [568]);
+});
+
+test('店名は、ロゴを読んだものより電話番号と同じ行のものを優先する', () => {
+  const acc = new ReceiptAccumulator();
+  const f = [L('アカカベ部局', 70), L('本日もご来店', 90), L('アカカベ枚方公園店 072-804-4193', 80), L('2026年11月28日(土)19:53', 85)];
+  acc.addFrame(parseFrame(f, today));
+  acc.addFrame(parseFrame(f, today));
+  assert.equal(acc.snapshot().store, 'アカカベ枚方公園店');
+});
+
+test('「お釣り ¥0」は現金払いの手がかりにしない(カード払いにも印字される)', () => {
+  assert.deepEqual(detectPayment('お釣り              ¥0'), {});
+  assert.deepEqual(detectPayment('お釣り   ¥488'), { type: 'cash' });
+  assert.deepEqual(detectPayment('お預り   ¥2,000'), { type: 'cash' });
+});
