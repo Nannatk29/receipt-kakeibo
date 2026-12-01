@@ -197,7 +197,7 @@ test('実レシート: 合計の行が読めなくても合計を割り出し、
   assert.equal(s.total, 3939);
   assert.equal(s.totalSource, 'payment');
   assert.equal(s.match, true);
-  assert.equal(s.reconciled.kind, 'lead');
+  assert.ok(['lead', 'discount'].includes(s.reconciled.kind)); // 「アイテム値引 15% -198」からも ¥1,320 と分かる
   assert.equal(s.items.find((i) => i.name.startsWith('キュレル')).price, 1320);
 });
 
@@ -404,4 +404,86 @@ test('千の位が欠けた読み(¥89)と正しい読み(¥1,089)が別の品�
 test('「21xキキー 85」「2]X単クイ」のように崩れた数量行は品目にしない', () => {
   const r = parseFrame([L('21xキキー 85        ¥170'), L('2]X単クイ'), L('用 zoa'), L('2]X単クイ       ¥144')], today);
   assert.deepEqual(r.items.map((i) => [i.name, i.price]), [['用 zoa', 144]]);
+});
+
+// ---- 4枚目(ライトありの誤一致)と、マツモトキヨシのレシートで見つかった問題 --------------
+test('「合計 ¥1 827」のように離れて読まれた千の位はつなげる', () => {
+  const r = parseFrame([L('合計 ¥1 827', 60), L('SE フェミニンウォッシュ ¥1 089', 70)], today);
+  assert.equal(r.total.value, 1827);
+  assert.deepEqual(r.items.map((i) => i.price), []); // 合計より下は品目にしない
+  const r2 = parseFrame([L('SE フェミニンウォッシュ ¥1 089', 70)], today);
+  assert.deepEqual(r2.items.map((i) => i.price), [1089]);
+});
+
+test('税率ごとの対象額より小さい合計は採らない(千の位が欠けた ¥827 で偶然一致させない)', () => {
+  const acc = new ReceiptAccumulator();
+  const f = [
+    L('※AS V 強炭酸水1L'), L('2]x単 85       \\170'), L('E新素肌感羽なし10枚*2'), L('2]x単284       \\568'),
+    L('SE フェミニンウォッシュ 絆,089'), L('合計        ¥827', 50),
+    L('(内10% 対象     \\1,657)'), L('(内 8% 対象 \\170)'),
+  ];
+  acc.addFrame(parseFrame(f, today));
+  acc.addFrame(parseFrame(f, today));
+  const s = acc.snapshot();
+  assert.equal(s.total, 1827);
+  assert.equal(s.match, true);
+  assert.equal(s.items.find((i) => i.name.startsWith('SE')).price, 1089);
+});
+
+test('「(10%対象 ¥3,358税 ¥305)」の形式では対象額を拾う', () => {
+  const r = parseFrame([L('(10%対象     ¥3,358税     ¥305)'), L('( 8%対旬     \\353税     Y26)'), L('(内10% 対象   \\3,423)')], today);
+  assert.deepEqual(r.taxBases, { 8: 353, 10: 3423 });
+  const r2 = parseFrame([L('(10%対象     ¥3,358税     ¥305)'), L('( 8%対象     ¥353税     ¥26)')], today);
+  assert.deepEqual(r2.taxBases, { 8: 353, 10: 3358 });
+});
+
+test('クーポン割引の割合から、先頭の桁が落ちた金額を直す(正しい金額は変えない)', () => {
+  const acc = new ReceiptAccumulator();
+  const f = [
+    L('300ダイアン パーフェク Y67'), L('クーポン割引 15%    -116'),
+    L('※ 511カルピスほっとレモン    ¥22'), L('クーポン割引 5%    -19'),
+    L('300アンドペア TR詰    \\L210'), L('クーポン割引15%   -182'),
+    L('300アンドペア SP詰    ¥1,210'), L('クーポン割引15%    -182'),
+    L('300ダイアンーパーフェクー\\767'), L('クーポン割引 15%    -116'),
+    L('クレジット (他クレ    岩,711'),
+  ];
+  acc.addFrame(parseFrame(f, today));
+  acc.addFrame(parseFrame(f, today));
+  const s = acc.snapshot();
+  assert.deepEqual(s.items.filter((i) => i.confirmed && !i.discount).map((i) => i.price), [767, 372, 1210, 1210, 767]);
+  assert.equal(s.sum, 3711);
+  assert.equal(s.total, 3711); // 支払いの行の下3桁「711」と品目の合計から
+  assert.equal(s.match, true);
+});
+
+test('確定した品目と同じ品名で、1回しか見えなかった候補はまとめる', () => {
+  const acc = new ReceiptAccumulator();
+  const a = [L('AS V 強炭酸水1L     ¥170'), L('E新素肌感羽なし10枚*2     ¥568'), L('SE フェミニンウォッシュ   ¥1,089')];
+  acc.addFrame(parseFrame(a, today));
+  acc.addFrame(parseFrame([L('AS V 強炭酸水1L     ¥170'), L('E新素肌感羽なし10枚*2     ¥5,658'), L('SE フェミニンウォッシュ   ¥1,089')], today));
+  acc.addFrame(parseFrame(a, today));
+  const s = acc.snapshot();
+  assert.deepEqual(s.items.map((i) => i.price), [170, 568, 1089]);
+});
+
+test('「電話番号 072-…」の行から店名の候補(「番号」)を作らない。挨拶文も店名にしない', () => {
+  const r = parseFrame([L('みどりドラッグ', 80), L('いつもお買い上げ有難うございます', 85), L('電話番号  072-800-8310', 80), L('2026年11月30日(月) 18時07分', 80)], today);
+  assert.deepEqual(r.store.map((s) => s.name), ['みどりドラッグ']);
+});
+
+test('「ビザ/マスター」のように両方書いてある行ではブランドを決めない。カード番号の下4桁は拾う', () => {
+  assert.deepEqual(detectPayment('会社名        ビザ/マスター1'), { type: 'credit' });
+  assert.deepEqual(detectPayment('会社名        ビザ'), { brand: 'VISA', type: 'credit' });
+  assert.deepEqual(detectPayment('クレジット番号    498000XXXXXX8273'), { type: 'credit', last4: '8273' });
+});
+
+test('税率の読み違い(「19%」「60%」)で対象額を重ねて数えない', () => {
+  const acc = new ReceiptAccumulator();
+  const mk = (rate) => [L('牛乳   ¥1,214※'), L('ペーパー   ¥298'), L('小計 ¥1,512'), L(`(8%対象 ¥1,214)`), L(`(${rate}%対象 ¥298)`), L('合計 ¥1,512')];
+  acc.addFrame(parseFrame(mk(10), today));
+  acc.addFrame(parseFrame(mk(19), today));
+  acc.addFrame(parseFrame(mk(60), today));
+  const s = acc.snapshot();
+  assert.equal(s.total, 1512);
+  assert.equal(s.match, true);
 });

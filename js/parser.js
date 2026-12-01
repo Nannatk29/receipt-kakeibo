@@ -29,7 +29,8 @@ export function normalizeLine(raw) {
   s = s.replace(RE_CJK_SPACE, '$1').replace(RE_CJK_SPACE, '$1');
   // よくある誤認識: 「計」が「言十」に割れる、¥ が \ や Y になる
   s = s.replace(/言\s*十/g, '計').replace(/合\s*言/g, '合計');
-  s = s.replace(/[\\￥]\s*(?=[\dOoIl|])/g, '¥').replace(/(^|[\s(])[Yy]\s*(?=\d)/g, '$1¥');
+  s = s.replace(/[\\￥]\s*(?=[\dOoIlL|])/g, '¥').replace(/(^|[\s(])[Yy]\s*(?=\d)/g, '$1¥');
+  s = s.replace(/¥\s*[LlI|]{1,2}\s*,?\s*(?=\d{3}(?!\d))/g, '¥1,'); // 「¥L210」「¥LL210」は ¥1,210
   s = s.replace(/\s+/g, ' ').trim();
   return s;
 }
@@ -69,7 +70,7 @@ const KW = {
   deposit: /(お?預り|お?預かり|預り金|お?釣り?|釣銭|おつり|釣り銭)/,
   payment: /(現金|クレジット|ｸﾚｼﾞｯﾄ|カード|デビット|電子マネー|PayPay|PAYPAY|楽天ペイ|d払い|au ?PAY|メルペイ|Suica|SUICA|PASMO|ICOCA|nanaco|WAON|楽天Edy|Edy|QUICPay|交通系|コード決済|バーコード決済|お支払|支払|残高|利用額|VISA|JCB|AMEX)/,
   discount: /(値引|値引き|割引|割り引|クーポン|OFF|オフ|引$)/i,
-  meta: /(TEL|Tel|電話|FAX|領収|レシート|No[.:]|NO[.:]|登録番号|担当|レジ|責任者|点数|\d+点$|営業時間|従業員|資格者|販売者|ありがとう|お越し|ご来店|来店|いらっしゃいませ|毎度|本日も|お問い?合わせ|〒|http|www|伝票|取引|承認|会員|ポイント|pt|P残高|発行|再発行|お客様|お得|店舗|返品|交換|保管|控え)/i,
+  meta: /(TEL|Tel|電話|FAX|領収|レシート|No[.:]|NO[.:]|登録番号|担当|レジ|責任者|点数|\d+点$|営業時間|従業員|資格者|販売者|ありがとう|有難う|有り難う|お買い?上げ|お待ち|お越し|ご来店|来店|いらっしゃいませ|毎度|本日も|お問い?合わせ|〒|http|www|伝票|取引|承認|会員|ポイント|pt|P残高|発行|再発行|お客様|お得|店舗|返品|交換|保管|控え)/i,
 };
 
 // 支払方法の手がかり。英字は大文字小文字を区別する(「id」などの誤検出を避けるため)
@@ -91,11 +92,11 @@ const PAY_SERVICES = [
   [/楽天 ?Edy|Edy|エディ/, '楽天Edy', 'emoney'],
 ];
 const PAY_BRANDS = [
-  [/VISA|Visa/, 'VISA'],
-  [/Master ?[Cc]ard|MASTER|Master/, 'Mastercard'],
-  [/JCB/, 'JCB'],
-  [/AMEX|American ?Express|AMERICAN ?EXPRESS/, 'American Express'],
-  [/Diners|DINERS/, 'Diners Club'],
+  [/VISA|Visa|ビザ/, 'VISA'],
+  [/Master ?[Cc]ard|MASTER|Master|マスター/, 'Mastercard'],
+  [/JCB|ジェーシービー/, 'JCB'],
+  [/AMEX|American ?Express|AMERICAN ?EXPRESS|アメックス|アメリカン・?エキスプレス/, 'American Express'],
+  [/Diners|DINERS|ダイナース/, 'Diners Club'],
 ];
 const PAY_TYPES = [
   [/デビット|DEBIT|Debit/, 'debit'],
@@ -117,7 +118,10 @@ export function detectPayment(raw) {
     const m = s.match(re);
     if (m) { hint.service = name || m[0]; hint.type = type; break; }
   }
-  for (const [re, brand] of PAY_BRANDS) if (re.test(s)) { hint.brand = brand; break; }
+  // ブランドは1つに決まるときだけ(「ビザ/マスター」のように両方書いてある行は決めない)
+  const brands = PAY_BRANDS.filter(([re]) => re.test(s)).map(([, b]) => b);
+  if (brands.length === 1) hint.brand = brands[0];
+  else if (brands.length > 1 && !hint.type) hint.type = 'credit';
   if (!hint.type) for (const [re, type] of PAY_TYPES) if (re.test(s)) { hint.type = type; break; }
   if (hint.brand && !hint.type) hint.type = 'credit';
   // 「お釣り ¥0」はカード払いのレシートにも印字されるので、現金払いの手がかりにしない
@@ -180,11 +184,16 @@ function parsePriceColumn(raw) {
   let seg = parts[parts.length - 1].trim();
   const neg = /^[-▲△]/.test(seg);
   seg = seg.replace(/^[-▲△]/, '');
-  seg = seg.replace(/^[^\d\s]{1,2}(?=[\dOoIl|])/, ''); // 化けた ¥
+  seg = seg.replace(/^[¥\\]\s*[LlI|]{1,2}\s*,?\s*(?=\d{3}(?!\d))/, '1'); // 「¥L210」は 1,210
+  // 化けた ¥ を除く。「岩,711」のように「,」まで化けていたら、千の位が欠けている
+  let lostThousands = false;
+  seg = seg.replace(/^[^\d\s]{1,2}(?=[\dOoIl|])/, (junk) => { lostThousands = /[,.]$/.test(junk); return ''; });
   seg = fixDigits(seg);
   seg = seg.replace(/\)$/, '').replace(/[^\d]{1,3}$/, '').replace(/\s/g, ''); // ※ 軽 外 などの印
   if (!/^(\d{1,3}(,\d{3})+|\d{2,6})$/.test(seg)) return null;
-  return { value: parseInt(seg.replace(/,/g, ''), 10), negative: neg, hasYen: true, mark: '', head };
+  const value = parseInt(seg.replace(/,/g, ''), 10);
+  if (lostThousands && /^\d{3}$/.test(seg)) return { value, negative: neg, hasYen: false, mark: '', head, lostThousands: true, lostUnit: 1000 };
+  return { value, negative: neg, hasYen: true, mark: '', head };
 }
 
 function parsePriceTail(s, raw) {
@@ -194,7 +203,18 @@ function parsePriceTail(s, raw) {
   }
   const fixed = fixDigits(s);
   const m = fixed.match(RE_PRICE_TAIL);
+  if (m) {
+    // 「合計 ¥1 827」: 千の位が離れて読まれた金額はつなげる
+    const headPart = fixed.slice(0, m.index + (/^[\s:]/.test(m[0]) ? 1 : 0)).trim();
+    const sp = headPart.match(/^(.*?)\s*[¥\\]\s*(\d{1,3})\s*[,.]?$/);
+    if (sp && /^\d{3}$/.test(m[3]) && !m[2]) {
+      return { value: parseInt(sp[2], 10) * 1000 + parseInt(m[3], 10), negative: !!m[1], hasYen: true, mark: m[5] || '', head: sp[1].trim() };
+    }
+  }
   if (!m) {
+    // 「300ダイアンパーフェク¥767」: 品名と ¥ のあいだに空白がない
+    const g = fixed.match(/^(.*\S)\s*¥\s*(\d{1,3}(?:,\d{3})+|\d{2,6})\s*([※*軽外内]{0,3})\s*\)?$/);
+    if (g) return { value: parseInt(g[2].replace(/,/g, ''), 10), negative: false, hasYen: true, mark: g[3] || '', head: g[1].trim() };
     // 「…ケ 隊1,320」: ¥ が別の1文字に化けて数字にくっついた金額(単位の文字は除く)
     // (漢字どうしの空白を詰める前の、列の空白を残した版で判定する)
     const y = fixDigits(raw || s).match(/^(.*\S)\s+([^\s\d食個本枚箱袋入切コgmlLP%])(\d{1,3}(?:,\d{3})+|\d{3,6})\s*([※*軽外内]{0,2})$/);
@@ -275,7 +295,7 @@ export function parseFrame(lines, today = new Date()) {
   const out = {
     items: [], total: null, subtotal: null, taxOut: null, taxIn: null,
     date: null, store: [], payment: null, payHint: {}, lineKinds: [],
-    payAmount: null, deposit: null, change: null, taxBases: {}, totalTail: null,
+    payAmount: null, payTail: null, deposit: null, change: null, taxBases: {}, totalTail: null,
   };
   let pendingName = null; // 価格の無い商品名(次の数量行で確定するもの)
   let seenItem = false;
@@ -301,7 +321,7 @@ export function parseFrame(lines, today = new Date()) {
     if (RE_PHONE.test(text)) {
       if (anchorLine < 0) anchorLine = idx;
       // 「アカカベ枚方公園店 072-804-4193」のように電話番号と同じ行にある店名
-      const nm = cleanName(text.replace(RE_PHONE, ' ').replace(/(TEL|Tel|tel|電話|FAX|Fax)\s*[:.]?/g, ' '));
+      const nm = cleanName(text.replace(RE_PHONE, ' ').replace(/(TEL|Tel|tel|電話番号|電話|FAX|Fax)\s*[:.：]?/g, ' '));
       if (looksLikeName(nm) && conf >= 50 && !/\d{3,}/.test(nm)) storeCands.push({ name: nm, conf, order: idx - 0.5, strong: STORE_SUFFIX.test(nm), phone: true });
       kind.kind = 'meta';
       return;
@@ -323,7 +343,8 @@ export function parseFrame(lines, today = new Date()) {
 
     // 「小計」「合計」の読み違い(「人計」など)も金額の集計行として扱う
     if (KW.subtotal.test(head) || (/^.{0,2}計$/.test(cleanName(head)) && !KW.total.test(head))) {
-      if (price) { out.subtotal = price.value; kind.kind = 'subtotal'; }
+      if (price && price.lostThousands) { out.totalTail = out.totalTail ?? price.value; kind.kind = 'subtotal'; } // 「小計 租,711」
+      else if (price) { out.subtotal = price.value; kind.kind = 'subtotal'; }
       pendingName = null; return;
     }
     const taxish = /^[(\[「『]/.test(head) || /(税合計|消費税|内税|外税|税額|対象|課税)/.test(head);
@@ -346,22 +367,21 @@ export function parseFrame(lines, today = new Date()) {
     }
     if (KW.taxIn.test(head) || KW.taxBase.test(head)) {
       if (price && KW.taxIn.test(head)) out.taxIn = price.value;
-      // 「(内10% 対象 ¥3,423)」: 税率ごとの対象額(合計の手がかりになる)
-      const rate = head.match(/(\d{1,2})\s*%/);
-      if (price && rate && /対象/.test(head)) out.taxBases[rate[1]] = price.value;
+      readTaxBase(text, head, price, out);
       kind.kind = 'tax'; pendingName = null; return;
     }
     if (KW.deposit.test(head) || ((KW.payment.test(head) || ph.type) && price)) {
       if (price) {
         if (/(預り|預かり)/.test(head)) out.deposit = price.value;
         else if (/(釣|おつり)/.test(head)) out.change = price.value;
+        else if (!/(残高|ポイント|利用可能|チャージ)/.test(head) && price.lostThousands) out.payTail = price.value; // 「岩,711」
         else if (!/(残高|ポイント|利用可能|チャージ)/.test(head) && price.value > 0) out.payAmount = price.value;
       }
       kind.kind = 'payment'; pendingName = null; return;
     }
     if (KW.meta.test(head) && !RE_QTY.test(head)) { kind.kind = 'meta'; return; }
     // 「(8%対象 ¥1,214)」のような括弧書きは税の内訳。「内10%」「外 8%」も(括弧が読めていなくても)税の内訳
-    if (/^[(\[]/.test(head) || /\)\s*$/.test(text) || /(^|[\s(\[|])[内外]\s*\d{1,2}\s*%/.test(head)) { kind.kind = 'tax'; pendingName = null; return; }
+    if (/^[(\[]/.test(head) || /\)\s*$/.test(text) || /(^|[\s(\[|])[内外]\s*\d{1,2}\s*%/.test(head)) { readTaxBase(text, head, price, out); kind.kind = 'tax'; pendingName = null; return; }
     if (afterTotal) { pendingName = null; return; }
 
     if (price) {
@@ -461,6 +481,7 @@ export class ReceiptAccumulator {
     for (const s of parsed.store) this._addStore(s);
     if (parsed.payAmount) ReceiptAccumulator.vote(this.payAmounts, parsed.payAmount, 1);
     if (parsed.totalTail != null) ReceiptAccumulator.vote(this.totalTails, parsed.totalTail, 1);
+    if (parsed.payTail != null) ReceiptAccumulator.vote(this.totalTails, parsed.payTail, 0.8);
     if (parsed.deposit != null) ReceiptAccumulator.vote(this.deposits, parsed.deposit, 1);
     if (parsed.change != null) ReceiptAccumulator.vote(this.changes, parsed.change, 1);
     for (const [rate, v] of Object.entries(parsed.taxBases || {})) {
@@ -532,7 +553,9 @@ export class ReceiptAccumulator {
           const samePrice = pa === pb && (j === i + 1 || sim >= 0.3);
           // (2) 品名がほぼ同じで、金額が読み違いで説明できる(¥89 と ¥1,089 のような桁の欠け、1文字違い)
           const sameName = sim >= 0.8 && pricesCompatible(pa, pb);
-          if (!samePrice && !sameName) continue;
+          // (3) 品名が同じで、片方は1回しか見えていない(「E新素肌感…」¥568 と ¥5,658 など)
+          const strayDup = sim >= 0.9 && Math.min(a.hits, b.hits) <= 1;
+          if (!samePrice && !sameName && !strayDup) continue;
           const [keep, drop] = a.hits >= b.hits ? [a, b] : [b, a];
           for (const [k, v] of drop.names) ReceiptAccumulator.vote(keep.names, k, v);
           for (const [k, v] of drop.prices) ReceiptAccumulator.vote(keep.prices, k, v);
@@ -592,6 +615,9 @@ export class ReceiptAccumulator {
     };
     for (const [v, w] of this.totals) add(v, w * 2, 'line');
     for (const [v, w] of this.payAmounts) add(v, w * 1.5, 'payment');
+    for (const [v, w] of this.subtotals) { add(v, w * 0.8, 'subtotal'); if (taxOut != null) add(v + taxOut, w * 0.8, 'subtotal'); }
+    // 合計や支払いの行の下3桁だけ読めていて、品目の合計の下3桁と同じなら、品目の合計を候補にする
+    for (const [tail, n] of this.totalTails) if (sum > 0 && sum % 1000 === tail) add(sum, 1.2 * n, 'line');
     const dep = best(this.deposits), chg = best(this.changes);
     if (dep != null && chg != null && dep - chg > 0) add(dep - chg, 1.5, 'cash');
     if (this.taxBases.size) {
@@ -603,6 +629,14 @@ export class ReceiptAccumulator {
     for (const [v, o] of score) if (sum > 0 && (v === sum || (taxOut != null && v === sum + taxOut))) o.w += 1;
     // 合計の行の下3桁だけ読めていれば、それと合う金額を信頼する
     for (const [tail, n] of this.totalTails) for (const [v, o] of score) if (v % 1000 === tail) { o.w += 1.5 * n; if (!o.src.includes('line')) o.src.unshift('line'); }
+    // 税率ごとの対象額より小さい金額は合計としてありえない(「¥1,827」の千の位が欠けた ¥827 など)。
+    // 対象額の読み違いに備えて、下限は対象額のうち最大のものにする
+    if (this.taxBases.size) {
+      const vals = [...this.taxBases.values()].map((m) => best(m));
+      const floor = Math.max(...vals);
+      const plausible = [...score.keys()].filter((v) => v >= floor - 1);
+      if (plausible.length) for (const v of [...score.keys()]) if (!plausible.includes(v)) score.delete(v);
+    }
     let total = null, info = null;
     for (const [v, o] of score) if (!info || o.w > info.w) { total = v; info = o; }
     return { total, source: info ? (info.src.includes('line') ? 'line' : info.src[0]) : null };
@@ -625,6 +659,7 @@ export class ReceiptAccumulator {
       variants: [...ex.prices.keys()],
     }));
     const taxOut = ReceiptAccumulator.best(this.taxOut);
+    const repairedByDiscount = repairByDiscounts(list);
     const rawSum = list.filter((x) => x.confirmed).reduce((a, x) => a + x.price, 0);
     const { total, source: totalSource } = this._chooseTotal(rawSum, taxOut);
     // 金額が合計と同じ「品目」は、合計や支払いの行を読み違えたもの(ほかに品目があるとき)
@@ -650,7 +685,7 @@ export class ReceiptAccumulator {
       subtotal: ReceiptAccumulator.best(this.subtotals),
       taxOut,
       match,
-      reconciled,
+      reconciled: reconciled || (repairedByDiscount ? { kind: 'discount', count: repairedByDiscount } : null),
       date: ReceiptAccumulator.best(this.dates),
       store: store ? store.name : '',
       payment: ReceiptAccumulator.best(this.payments),
@@ -783,6 +818,71 @@ function taxConsistent2(list, bases, x) {
   }
   for (const rate of ['8', '10']) if (bases[rate] != null && sums[rate] !== bases[rate]) return false;
   return true;
+}
+
+/**
+ * 税率ごとの対象額を読む。「(内10% 対象 ¥3,423)」と、「(10%対象 ¥3,358税 ¥305)」のように
+ * 対象額と税額が同じ行に並ぶ形式の両方に対応する。
+ */
+function readTaxBase(text, head, price, out) {
+  const rate = head.match(/(\d{1,2})\s*%/) || text.match(/(\d{1,2})\s*%/);
+  if (!rate) return;
+  const t = fixDigits(text);
+  const num = (x) => parseInt(x.replace(/,/g, ''), 10);
+  const withTax = t.match(/(\d{1,3}(?:,\d{3})+|\d{2,6})\s*税/); // 「¥3,358税 ¥305」
+  const afterTaisho = t.match(/対象\s*¥?\s*(\d{1,3}(?:,\d{3})+|\d{2,6})/); // 「対象 ¥3,423」
+  let base = null;
+  if (withTax) base = num(withTax[1]);
+  else if (afterTaisho) base = num(afterTaisho[1]);
+  else if (/対象/.test(head) && price && !price.lostThousands) base = price.value;
+  // 消費税率は 8% と 10% だけ。「19%」「60%」「160%」のような読み違いは 10% にまとめる
+  const key = rate[1] === '8' ? '8' : '10';
+  if (base) out.taxBases[key] = base;
+}
+
+/**
+ * 「クーポン割引 15%  -116」のような割引の行から、直前の品目の金額を確かめる。
+ * 金額 × 割合 が割引額と大きく食い違う(先頭の桁が落ちた ¥67 など)ときだけ、
+ * 別のコマで読めた金額 → 先頭に1桁足す → 数字1文字を直す → その両方、の順に候補を探し、
+ * 割引額と合う候補がその段階で1つだけなら直す。
+ */
+export function repairByDiscounts(list) {
+  let prev = null, fixed = 0;
+  for (const it of list) {
+    if (!it.confirmed) continue;
+    if (!it.discount) { prev = it; continue; }
+    const m = (it.name || '').match(/(\d{1,2})\s*%/);
+    const D = -it.price;
+    if (!m || !prev || D <= 0 || prev.price <= 0) continue;
+    const r = Number(m[1]) / 100;
+    if (!(r > 0 && r < 1)) continue;
+    const ratio = (prev.price * r) / D;
+    if (ratio > 0.7 && ratio < 1.3) continue; // 読めている(端数の丸めの範囲)
+    const ok = (p) => p > 0 && Math.abs(p * r - D) <= Math.max(1.5, D * 0.02);
+    const s = String(prev.price);
+    const subs = (str) => {
+      const outv = [];
+      for (let i = 0; i < str.length; i++) for (const ch of CONFUSABLE[str[i]] || '') {
+        if (i === 0 && ch === '0') continue;
+        outv.push(parseInt(str.slice(0, i) + ch + str.slice(i + 1), 10));
+      }
+      return outv;
+    };
+    const prefixed = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => `${d}${s}`);
+    const tiers = [
+      (prev.variants || []).filter((v) => v !== prev.price),
+      prefixed.map(Number),
+      subs(s),
+      prefixed.flatMap(subs),
+    ];
+    for (const tier of tiers) {
+      const good = [...new Set(tier)].filter(ok);
+      if (good.length === 1) { prev.price = good[0]; prev.adjusted = true; fixed++; break; }
+      if (good.length > 1) break; // 決めきれない
+    }
+    prev = null;
+  }
+  return fixed;
 }
 
 /** 2つの金額が、同じ金額の読み違いとして説明できるか(下の桁が一致する、1文字だけ違う) */

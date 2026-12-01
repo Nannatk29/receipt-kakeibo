@@ -614,6 +614,7 @@ let shownIds = new Set();
 let wakeLock = null;
 let matchedOnce = false;
 let scanDone = false;   // 合計と一致して読み取りを止めた状態
+let matchSince = null;  // 合計と一致したときのコマ数(カード番号の行を待つため)
 let torchTipShown = false;
 let autoStop = true;    // 「続けて読む」を押したら、やり直すまで自動では止めない
 
@@ -713,9 +714,21 @@ function tapePayText(hint) {
 
 function resetDoneState() {
   scanDone = false;
+  matchSince = null;
   if (scanner) scanner.paused = false;
   $('scan-resume').hidden = true;
   $('scan-done').classList.remove('ready');
+}
+
+/**
+ * カード払いで、どのカードかまだ決まらない(下4桁が読めていない)ときは、
+ * カード番号の行を読めるよう、合計と一致してから数コマだけ読み取りを続ける
+ */
+function waitingForCard(snap) {
+  const hint = snap.paymentHint || {};
+  if (!isCardType(hint.type) || hint.last4) return false;
+  if (matchMethod(hint, methods.list)?.id) return false;
+  return matchSince != null && snap.frames - matchSince < 4;
 }
 
 /** 読み取りの状況を一言で示す(いつ終わったか分かるように) */
@@ -724,9 +737,9 @@ function tapeStatus(snap) {
   if (!snap || (!snap.items.length && snap.total == null)) return { cls: '', text: 'レシートを枠に入れてください' };
   if (snap.total == null) return { cls: '', text: '「合計」の行を探しています(下の方も写してください)' };
   if (snap.match) {
-    return snap.paymentHint?.type
-      ? { cls: 'done', text: '合計と一致しました' }
-      : { cls: 'done', text: '合計と一致。支払いの行も写すと支払方法を自動で選べます' };
+    if (!snap.paymentHint?.type) return { cls: 'done', text: '合計と一致。支払いの行も写すと支払方法を自動で選べます' };
+    if (waitingForCard(snap)) return { cls: 'done', text: '合計と一致。カード番号の行も写すとカードを自動で選べます' };
+    return { cls: 'done', text: '合計と一致しました' };
   }
   const withTax = snap.taxOut != null ? snap.sum + snap.taxOut : snap.sum;
   const base = snap.taxOut != null && Math.abs(snap.total - withTax) < Math.abs(snap.total - snap.sum) ? withTax : snap.sum;
@@ -739,7 +752,8 @@ function renderTape(snap) {
   lastSnap = snap;
   // 合計と一致したら確定できることを示し、支払いの行まで読めたら読み取りを止めて完了を知らせる
   $('scan-done').classList.toggle('ready', !!snap?.match);
-  if (snap?.match && snap.paymentHint?.type && autoStop && !scanDone && scanner) {
+  if (snap?.match) { if (matchSince == null) matchSince = snap.frames; } else matchSince = null;
+  if (snap?.match && snap.paymentHint?.type && !waitingForCard(snap) && autoStop && !scanDone && scanner) {
     scanDone = true;
     scanner.paused = true;
     $('scan').classList.remove('is-scanning');
