@@ -614,6 +614,7 @@ let shownIds = new Set();
 let wakeLock = null;
 let matchedOnce = false;
 let scanDone = false;   // 合計と一致して読み取りを止めた状態
+let torchTipShown = false;
 let autoStop = true;    // 「続けて読む」を押したら、やり直すまで自動では止めない
 
 async function openScan() {
@@ -652,6 +653,14 @@ async function openScan() {
   try { localStorage.setItem('receipt-kakeibo:ocr-used', '1'); } catch { /* 無視 */ }
   $('torch').hidden = !scanner.torchSupported;
   $('torch').setAttribute('aria-pressed', 'false');
+  torchTipShown = false;
+  // 前回ライトをつけていたら(または設定でオンなら)、最初からつける。機種によってはカメラの起動直後に失敗するので一度だけやり直す
+  if (scanner.torchSupported && prefs.data.torch) {
+    const s0 = scanner;
+    let ok = await s0.setTorch(true);
+    if (!ok) { await new Promise((r) => setTimeout(r, 600)); ok = scanner === s0 && await s0.setTorch(true); }
+    if (ok) $('torch').setAttribute('aria-pressed', 'true');
+  }
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
 }
 
@@ -736,6 +745,11 @@ function renderTape(snap) {
     $('scan').classList.remove('is-scanning');
     $('scan-status').textContent = '読み取り完了';
     $('scan-resume').hidden = false;
+  }
+  // ライトを使わずに、しばらく読んでも合計と合わないときはライトを勧める
+  if (snap && !snap.match && snap.frames >= 8 && !torchTipShown && scanner?.torchSupported && $('torch').getAttribute('aria-pressed') !== 'true') {
+    torchTipShown = true;
+    toast('読み取りにくいときは、右上のライトをつけると改善します');
   }
   const st = tapeStatus(snap);
   $('tape-status').textContent = st.text;
@@ -971,7 +985,11 @@ function bind() {
   $('scan-done').addEventListener('click', finishScan);
   $('torch').addEventListener('click', async () => {
     const on = $('torch').getAttribute('aria-pressed') !== 'true';
-    if (await scanner?.setTorch(on)) $('torch').setAttribute('aria-pressed', String(on));
+    if (await scanner?.setTorch(on)) {
+      $('torch').setAttribute('aria-pressed', String(on));
+      prefs.set('torch', on); // 次の読み取りでも同じ状態で始める
+      $('auto-torch').checked = on;
+    }
   });
   document.addEventListener('visibilitychange', async () => {
     if (!document.hidden && scanner && !wakeLock) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* 無視 */ } }
@@ -999,7 +1017,8 @@ function bind() {
   $('m-del-cancel').addEventListener('click', () => { $('m-confirm-del').hidden = true; });
   $('m-del-ok').addEventListener('click', deleteMethod);
 
-  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; renderMethodList(); $('settings').showModal(); });
+  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; $('auto-torch').checked = !!prefs.data.torch; renderMethodList(); $('settings').showModal(); });
+  $('auto-torch').addEventListener('change', (e) => { prefs.set('torch', e.target.checked); });
   $('allow-zoom').addEventListener('change', (e) => { prefs.set('allowZoom', e.target.checked); applyZoomPref(); toast(e.target.checked ? '画面を拡大できるようにしました' : '画面を拡大しないようにしました'); });
   $('export-csv').addEventListener('click', exportCSV);
   $('export-json').addEventListener('click', exportJSON);

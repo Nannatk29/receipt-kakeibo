@@ -386,3 +386,22 @@ test('「お釣り ¥0」は現金払いの手がかりにしない(カード払
   assert.deepEqual(detectPayment('お釣り   ¥488'), { type: 'cash' });
   assert.deepEqual(detectPayment('お預り   ¥2,000'), { type: 'cash' });
 });
+
+// ---- ライトなしで読んだときに出た問題 ------------------------------------------
+test('千の位が欠けた読み(¥89)と正しい読み(¥1,089)が別の品目になっても、1つにまとめる', () => {
+  const acc = new ReceiptAccumulator();
+  const before = [L('※AS V 強炭酸水1L'), L('2]x単 85       \\170'), L('E新素肌感羽なし10枚*2'), L('2]x単284       \\568')];
+  // 品名が崩れたコマで、千の位の欠けた読みが別の品目として登録される
+  acc.addFrame(parseFrame([...before, L('SE フェミニンウオツシ 絆,089'), L('合計   \\1,827')], today));
+  acc.addFrame(parseFrame([...before, L('SE フェミニンウォッシュ 絆,089'), L('合計   \\1,827')], today));
+  acc.addFrame(parseFrame([...before, L('SE フェミニンウォッシュ   \\1,089'), L('合計   \\1,827')], today));
+  acc.addFrame(parseFrame([...before, L('SE フェミニンウォッシュ   \\1,089'), L('合計   \\1,827')], today));
+  const s = acc.snapshot();
+  assert.deepEqual(s.items.filter((i) => i.confirmed).map((i) => i.price), [170, 568, 1089]);
+  assert.equal(s.match, true);
+});
+
+test('「21xキキー 85」「2]X単クイ」のように崩れた数量行は品目にしない', () => {
+  const r = parseFrame([L('21xキキー 85        ¥170'), L('2]X単クイ'), L('用 zoa'), L('2]X単クイ       ¥144')], today);
+  assert.deepEqual(r.items.map((i) => [i.name, i.price]), [['用 zoa', 144]]);
+});

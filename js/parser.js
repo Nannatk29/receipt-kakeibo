@@ -153,6 +153,8 @@ const RE_PRICE_TAIL = /(?:^|[\s:])([-▲△]?)\s*(¥?)\s*((?:\d{1,3}(?:[,.]\d{3}
 // 数量の行(「2コX単99」「3コ×単 767」など)。OCR は「×」を「メ」「x」と読んだり、余計な記号を挟んだりする
 const RE_QTY = /(\d+)\s*(個|コ|点|本|枚|袋|パック|P|ヶ)?\s*[xX×*@＠メ]\s*(単)?\s*¥?\s*\d+|単[^\d\s]{0,3}\s*¥?\s*\d+|@\s*¥?\s*\d+|\d+\s*(個|コ)\s*$/;
 // 数量の行から数字や記号を除いた残り(品名らしい文字がほとんど残らなければ数量の行)
+// 「21x」「2]X」「3コ×」のように「数字+×」で始まる行は、後ろが崩れていても数量の行
+const RE_QTY_START = /^\s*\d{1,2}\s*[コ個点本枚\]|1lI]?\s*[xX×*メ]/;
 const qtyResidue = (s) => s.replace(/[\d\sxX×*@＠メコ個点本枚袋ヶ単_\-.,:;|¥]/g, '');
 
 /** OCR の数字によくある誤認識を直す(数字の並びの中だけ) */
@@ -365,7 +367,7 @@ export function parseFrame(lines, today = new Date()) {
     if (price) {
       const isDiscount = KW.discount.test(head) || price.negative;
       let name = cleanName(head);
-      const isQtyLine = RE_QTY.test(head) && (!looksLikeName(name) || qtyResidue(head).length < 2);
+      const isQtyLine = (RE_QTY.test(head) && (!looksLikeName(name) || qtyResidue(head).length < 2)) || RE_QTY_START.test(head);
       if (isDiscount) {
         const value = price.value;
         if (value > 0 && value < 100000) {
@@ -403,7 +405,7 @@ export function parseFrame(lines, today = new Date()) {
     }
 
     // 価格のない行(「E新素肌感羽なし10枚*2」のように数量の書き方を含む品名もある)
-    if (RE_QTY.test(text) && qtyResidue(text).length < 2) { kind.kind = 'qty'; return; }
+    if ((RE_QTY.test(text) && qtyResidue(text).length < 2) || RE_QTY_START.test(text)) { kind.kind = 'qty'; return; }
     const name = cleanName(text, true); // 「10枚*2」なども品名の一部として残す
     if (looksLikeName(name)) {
       if (!seenItem && out.items.length === 0 && conf >= 60 && !/\d{3,}/.test(name)) {
@@ -498,7 +500,8 @@ export class ReceiptAccumulator {
         matches[i] = ex;
       }
       ReceiptAccumulator.vote(ex.names, it.name, w(it.conf));
-      ReceiptAccumulator.vote(ex.prices, it.price, w(it.conf));
+      // 千の位が欠けた疑いのある読みは、票を軽くする(正しく読めたコマの金額を優先する)
+      ReceiptAccumulator.vote(ex.prices, it.price, w(it.conf) * (it.lost ? 0.5 : 1));
       ex.hits++;
       ex.conf = Math.max(ex.conf, it.conf);
       ex.frames.add(this.frames);
@@ -519,12 +522,17 @@ export class ReceiptAccumulator {
       merged = false;
       const sorted = [...this.items].sort((a, b) => a.order - b.order);
       outer: for (let i = 0; i < sorted.length; i++) {
-        for (let j = i + 1; j <= i + 2 && j < sorted.length; j++) {
+        for (let j = i + 1; j <= i + 3 && j < sorted.length; j++) {
           const a = sorted[i], b = sorted[j];
           if (a.discount !== b.discount) continue;
-          if (ReceiptAccumulator.best(a.prices) !== ReceiptAccumulator.best(b.prices)) continue;
           if ([...a.frames].some((f) => b.frames.has(f))) continue;
-          if (j === i + 2 && similarity(ReceiptAccumulator.best(a.names), ReceiptAccumulator.best(b.names)) < 0.3) continue;
+          const pa = ReceiptAccumulator.best(a.prices), pb = ReceiptAccumulator.best(b.prices);
+          const sim = similarity(ReceiptAccumulator.best(a.names), ReceiptAccumulator.best(b.names));
+          // (1) 同じ金額で並びが近い(品名は文字化けしていてもよい)
+          const samePrice = pa === pb && (j === i + 1 || sim >= 0.3);
+          // (2) 品名がほぼ同じで、金額が読み違いで説明できる(¥89 と ¥1,089 のような桁の欠け、1文字違い)
+          const sameName = sim >= 0.8 && pricesCompatible(pa, pb);
+          if (!samePrice && !sameName) continue;
           const [keep, drop] = a.hits >= b.hits ? [a, b] : [b, a];
           for (const [k, v] of drop.names) ReceiptAccumulator.vote(keep.names, k, v);
           for (const [k, v] of drop.prices) ReceiptAccumulator.vote(keep.prices, k, v);
@@ -611,7 +619,7 @@ export class ReceiptAccumulator {
       discount: ex.discount,
       confirmed: ex.hits >= 2 || (this.frames <= 1 && ex.conf >= 70),
       adjusted: false,
-      lost: !!ex.lost,
+      lost: !!ex.lost && ReceiptAccumulator.best(ex.prices) < (ex.lostUnit || 1000),
       lostUnit: ex.lostUnit,
       reduced: (ex.reducedVotes || 0) > 0,
       variants: [...ex.prices.keys()],
@@ -775,6 +783,16 @@ function taxConsistent2(list, bases, x) {
   }
   for (const rate of ['8', '10']) if (bases[rate] != null && sums[rate] !== bases[rate]) return false;
   return true;
+}
+
+/** 2つの金額が、同じ金額の読み違いとして説明できるか(下の桁が一致する、1文字だけ違う) */
+function pricesCompatible(a, b) {
+  if (a === b) return true;
+  if (a > 0 && b > 0) {
+    const [sm, lg] = a < b ? [a, b] : [b, a];
+    if (lg % 10 ** String(sm).length === sm || lg % 1000 === sm) return true;
+  }
+  return digitsClose(a, b);
 }
 
 function digitsClose(a, b) {
