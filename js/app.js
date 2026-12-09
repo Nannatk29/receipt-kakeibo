@@ -97,7 +97,7 @@ const prefs = {
 // ---- ホーム -------------------------------------------------------------
 const now = new Date();
 let month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
-let filter = null; // { kind: 'cat' | 'method' | 'type', value }
+let filter = null; // { kind: 'cat', value } | { kind: 'methods', ids: Set<支払方法ID> }
 
 function shiftMonth(delta) {
   const [y, m] = month.split('-').map(Number);
@@ -110,12 +110,20 @@ function recordMethod(r) { return methods.get(r.paymentId); }
 function matchesFilter(r) {
   if (!filter) return true;
   if (filter.kind === 'cat') return (r.category || 'その他') === filter.value;
-  if (filter.kind === 'method') return r.paymentId === filter.value;
-  if (filter.kind === 'type') return (recordMethod(r)?.type || 'other') === filter.value;
+  if (filter.kind === 'methods') return filter.ids.has(r.paymentId);
   return true;
 }
 function toggleFilter(kind, value) {
   filter = filter && filter.kind === kind && filter.value === value ? null : { kind, value };
+  render();
+  if (filter) $('hist-label').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+/** 支払方法を複数選んで合わせて見る。もう一度押すと外れる。種類の見出しは、その種類のカードをまとめて入れ外しする */
+function toggleMethods(ids) {
+  const cur = filter && filter.kind === 'methods' ? new Set(filter.ids) : new Set();
+  const allIn = ids.every((id) => cur.has(id));
+  for (const id of ids) { if (allIn) cur.delete(id); else cur.add(id); }
+  filter = cur.size ? { kind: 'methods', ids: cur } : null;
   render();
   if (filter) $('hist-label').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -139,7 +147,7 @@ function render() {
   $('catlist').hidden = view !== 'cat';
   $('paylist').hidden = view !== 'pay';
   if (view === 'cat') renderCategoryBreakdown(rows, total); else renderPaymentBreakdown(rows, total);
-  $('breakdown-note').textContent = rows.length ? '項目をタップすると、その内訳の履歴だけを表示します' : '';
+  $('breakdown-note').textContent = rows.length ? (view === 'pay' ? '項目をタップすると履歴を絞り込みます。複数タップすると、合わせて見られます(例: 現金 + このカード)' : '項目をタップすると、その内訳の履歴だけを表示します') : '';
 
   // 絞り込み
   const shown = rows.filter(matchesFilter);
@@ -148,8 +156,11 @@ function render() {
   if (filter) {
     let name = filter.value, color = 'var(--ink-2)';
     if (filter.kind === 'cat') color = catColor(filter.value);
-    if (filter.kind === 'method') { const pm = methods.get(filter.value); name = pm ? methodLabel(pm) : '(削除した支払方法)'; color = pm?.color || color; }
-    if (filter.kind === 'type') name = `${typeLabel(filter.value)}(すべて)`;
+    if (filter.kind === 'methods') {
+      const pms = [...filter.ids].map((id) => methods.get(id)).filter(Boolean);
+      name = pms.map((m) => methodLabel(m)).join(' + ') || '(削除した支払方法)';
+      color = pms.length === 1 ? pms[0].color : 'var(--ink-2)';
+    }
     $('filter-name').textContent = name;
     $('filter-dot').style.background = color;
     $('filter-sum').textContent = `${yen(shown.reduce((a, r) => a + (r.total || 0), 0))} ・ ${shown.length}件`;
@@ -199,8 +210,8 @@ function renderPaymentBreakdown(rows, total) {
   bar.replaceChildren(...flat.filter((x) => x.total > 0).map((x) => el('span', { style: `flex:${x.total};background:${x.method.color}`, title: `${methodLabel(x.method)} ${yen(x.total)}` })));
   bar.setAttribute('aria-label', flat.map((x) => `${methodLabel(x.method)} ${yen(x.total)}`).join('、') || '記録なし');
   const pct = (v) => (total > 0 ? `${Math.round((v / total) * 100)}%` : '');
-  const pressed = (kind, value) => String(!!(filter && filter.kind === kind && filter.value === value));
-  const methodRow = (x, sub) => el('button', { type: 'button', class: `pay-row${sub ? ' sub' : ''}`, 'aria-pressed': pressed('method', x.method.id), onclick: () => toggleFilter('method', x.method.id) },
+  const inSet = (id) => !!(filter && filter.kind === 'methods' && filter.ids.has(id));
+  const methodRow = (x, sub) => el('button', { type: 'button', class: `pay-row${sub ? ' sub' : ''}`, 'aria-pressed': String(inSet(x.method.id)), onclick: () => toggleMethods([x.method.id]) },
     el('span', { class: 'dot', style: `background:${x.method.color}` }),
     el('span', { class: 'name' }, x.method.name,
       x.method.last4 ? el('span', { class: 'l4' }, `••${x.method.last4}`) : null,
@@ -210,7 +221,7 @@ function renderPaymentBreakdown(rows, total) {
   $('paylist').replaceChildren(...groups.map((g) => {
     if (g.methods.length === 1) return el('li', { class: 'pay-group' }, methodRow(g.methods[0], false));
     return el('li', { class: 'pay-group' },
-      el('button', { type: 'button', class: 'pay-row head', 'aria-pressed': pressed('type', g.type), onclick: () => toggleFilter('type', g.type) },
+      el('button', { type: 'button', class: 'pay-row head', 'aria-pressed': String(g.methods.every((x) => inSet(x.method.id))), onclick: () => toggleMethods(g.methods.map((x) => x.method.id)) },
         el('span', { class: 'dot' }),
         el('span', { class: 'name' }, g.label, el('span', { class: 'kind' }, `${g.methods.length}種類 ・ ${pct(g.total)}`)),
         el('span', { class: 'cnt' }, `${g.count}件`),
@@ -780,6 +791,7 @@ function scanError(text) {
 }
 
 function closeScan() {
+  cancelAutoSave();
   if (scanner) scanner.stop();
   scanner = null;
   try { wakeLock?.release(); } catch { /* 無視 */ }
@@ -821,6 +833,7 @@ function tapePayText(hint) {
 }
 
 function resetDoneState() {
+  cancelAutoSave();
   scanDone = false;
   matchSince = null;
   if (scanner) scanner.paused = false;
@@ -867,6 +880,7 @@ function renderTape(snap) {
     $('scan').classList.remove('is-scanning');
     $('scan-status').textContent = '読み取り完了';
     $('scan-resume').hidden = false;
+    startAutoSave(snap);
   }
   // ライトを使わずに、しばらく読んでも合計と合わないときはライトを勧める
   if (snap && !snap.match && snap.frames >= 8 && !torchTipShown && scanner?.torchSupported && $('torch').getAttribute('aria-pressed') !== 'true') {
@@ -921,7 +935,60 @@ function fmtDate(s) {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}(${WEEK[d.getDay()]})`;
 }
 
+// ---- 一致したら確認を省いて保存する ---------------------------------------------
+let autoTimer = null;
+const autoSaveEnabled = () => prefs.data.autoSave !== false; // 既定はオン
+
+/** 自動で保存してよいか: 合計と一致、補正なし、支払方法が1つに決まる、日付と品目がある */
+function autoSaveCheck(snap) {
+  if (!snap || !snap.match || !(snap.total > 0) || !snap.date) return null;
+  const items = snap.items.filter((x) => x.confirmed);
+  if (!items.length || items.some((x) => x.adjusted) || snap.reconciled) return null;
+  const pm = matchMethod(snap.paymentHint, methods.list);
+  if (!pm || !pm.id) return null;
+  return pm.id;
+}
+
+function cancelAutoSave() { clearTimeout(autoTimer); autoTimer = null; $('auto-note').hidden = true; }
+
+function startAutoSave(snap) {
+  const payId = autoSaveCheck(snap);
+  if (!autoSaveEnabled() || !payId) return;
+  $('auto-note').hidden = false;
+  $('auto-note-text').textContent = '合計と一致したので、自動で保存します…';
+  autoTimer = setTimeout(() => { autoTimer = null; $('auto-note').hidden = true; saveScanDirect(snap, payId); }, 1800);
+}
+
+function saveScanDirect(snap, payId) {
+  const items = snap.items.filter((x) => x.confirmed).map((x) => ({ name: applyNameFix(x.name).name, price: x.price }));
+  const pm = methods.get(payId);
+  const date = snap.date;
+  const rec = {
+    id: uid(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), date,
+    store: snap.store || '', category: guessCategory(snap.store, items) || '食費',
+    paymentId: payId, payment: pm?.name || '', items, total: snap.total, memo: '', source: 'scan', auto: true,
+  };
+  closeScan();
+  if (!store.upsert(rec)) return;
+  prefs.set('lastPaymentId', payId);
+  month = date.slice(0, 7);
+  render();
+  showUndo(rec);
+}
+
+let undoTimer = null;
+function showUndo(rec) {
+  const bar = $('undo-bar');
+  $('undo-text').textContent = `${rec.store || 'レシート'} ${yen(rec.total)} を保存しました(${methodLabel(methods.get(rec.paymentId))})`;
+  bar.hidden = false;
+  $('undo-btn').onclick = () => { store.remove(rec.id); render(); bar.hidden = true; clearTimeout(undoTimer); toast('取り消しました'); };
+  $('undo-edit').onclick = () => { bar.hidden = true; clearTimeout(undoTimer); openEditor(rec); };
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { bar.hidden = true; }, 8000);
+}
+
 async function finishScan() {
+  cancelAutoSave();
   const snap = lastSnap;
   let image = null;
   try { image = await scanner?.captureHiRes(); } catch { image = null; }
@@ -1062,7 +1129,7 @@ function clearDemo() {
   if (!methods.list.length) methods.list = defaultMethods();
   if (methods.list.length !== before) methods.save();
   store.save();
-  if (filter && filter.kind === 'method' && !methods.get(filter.value)) filter = null;
+  if (filter && filter.kind === 'methods') { filter.ids = new Set([...filter.ids].filter((id) => methods.get(id))); if (!filter.ids.size) filter = null; }
   render();
   toast(n ? `お試しデータ ${n}件を消しました` : 'お試しデータはありません');
 }
@@ -1152,11 +1219,13 @@ function bind() {
   $('m-del-cancel').addEventListener('click', () => { $('m-confirm-del').hidden = true; });
   $('m-del-ok').addEventListener('click', deleteMethod);
 
-  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; $('auto-torch').checked = !!prefs.data.torch; $('ai-url').value = prefs.data.aiUrl || ''; $('ai-token').value = prefs.data.aiToken || ''; $('ai-auto').checked = !!prefs.data.aiAuto; $('english').checked = !!prefs.data.english; renderMethodList(); $('settings').showModal(); });
+  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; $('auto-torch').checked = !!prefs.data.torch; $('ai-url').value = prefs.data.aiUrl || ''; $('ai-token').value = prefs.data.aiToken || ''; $('ai-auto').checked = !!prefs.data.aiAuto; $('english').checked = !!prefs.data.english; $('auto-save').checked = autoSaveEnabled(); renderMethodList(); $('settings').showModal(); });
   $('f-ai').addEventListener('click', runAi);
   $('ai-url').addEventListener('change', (e) => { const v = e.target.value.trim(); prefs.set('aiUrl', /^https:\/\//.test(v) ? v : ''); if (v && !/^https:\/\//.test(v)) toast('https:// で始まるアドレスを入れてください'); });
   $('ai-token').addEventListener('change', (e) => prefs.set('aiToken', e.target.value.trim()));
   $('english').addEventListener('change', (e) => { prefs.set('english', e.target.checked); toast(e.target.checked ? '次の読み取りから英語も読みます(少し遅くなります)' : '次の読み取りから日本語だけ読みます'); });
+  $('auto-save').addEventListener('change', (e) => prefs.set('autoSave', e.target.checked));
+  $('auto-cancel').addEventListener('click', () => { cancelAutoSave(); toast('自動保存をやめました。「この内容で確認」で内容を確認できます'); });
   $('ai-auto').addEventListener('change', (e) => prefs.set('aiAuto', e.target.checked));
   $('auto-torch').addEventListener('change', (e) => { prefs.set('torch', e.target.checked); });
   $('allow-zoom').addEventListener('change', (e) => { prefs.set('allowZoom', e.target.checked); applyZoomPref(); toast(e.target.checked ? '画面を拡大できるようにしました' : '画面を拡大しないようにしました'); });
@@ -1203,7 +1272,7 @@ window.addEventListener('storage', (e) => {
   methods.load();
   prefs.load();
   applyZoomPref();
-  if (filter && filter.kind === 'method' && !methods.get(filter.value)) filter = null;
+  if (filter && filter.kind === 'methods') { filter.ids = new Set([...filter.ids].filter((id) => methods.get(id))); if (!filter.ids.size) filter = null; }
   render();
   if ($('methods').open) renderMethodList();
 });

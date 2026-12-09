@@ -130,7 +130,11 @@
         <button type="button" class="tape-resume" id="scan-resume" hidden>続けて読む</button>
       </div>
     </div>
-    <div class="tape-actions">
+    <div class="auto-note" id="auto-note" hidden>
+    <p id="auto-note-text"></p>
+    <button type="button" class="btn ghost on-dark" id="auto-cancel">やめる</button>
+  </div>
+  <div class="tape-actions">
       <button class="btn ghost on-dark" id="scan-reset" type="button">やり直す</button>
       <button class="btn primary" id="scan-done" type="button" disabled>この内容で確認</button>
     </div>
@@ -219,6 +223,10 @@
         <label class="check-row" for="allow-zoom">
           <input type="checkbox" id="allow-zoom">
           <span>2本指で画面を拡大できるようにする(オフのときは、3本指のスクリーンショット操作などで画面が拡大されません)</span>
+        </label>
+        <label class="check-row" for="auto-save">
+          <input type="checkbox" id="auto-save">
+          <span>読み取りが合計と一致し、支払方法も決まったら、確認画面を省いて自動で保存する(保存後に「元に戻す」「編集」ができます。補正した行があるときは自動保存しません)</span>
         </label>
         <label class="check-row" for="english">
           <input type="checkbox" id="english">
@@ -360,6 +368,10 @@
   </form>
 </dialog>
 
+<div class="undo-bar" id="undo-bar" role="status" hidden>
+  <p id="undo-text"></p>
+  <div class="undo-actions"><button type="button" id="undo-edit">編集</button><button type="button" id="undo-btn">元に戻す</button></div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="vendor/tesseract/tesseract.min.js"></script>

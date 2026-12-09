@@ -433,3 +433,11 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .items-edit .sign { width: 34px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-weight: 700; font-size: 16px; }
 .items-edit li.unsure { background: color-mix(in srgb, var(--warn) 16%, var(--paper)); box-shadow: inset 3px 0 0 var(--warn); }
 #f-fix-diff { min-height: 44px; margin-top: 6px; width: 100%; }
+
+.auto-note { display: flex; align-items: center; gap: 10px; background: rgba(20, 24, 22, 0.92); color: #fff; border-radius: 12px; padding: 8px 8px 8px 14px; }
+.auto-note p { margin: 0; flex: 1; font-size: 13.5px; }
+.auto-note .btn { min-height: 38px; padding: 0 14px; }
+.undo-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(96px + env(safe-area-inset-bottom, 0px)); z-index: 41; width: calc(100% - 32px); max-width: 528px; display: flex; align-items: center; gap: 8px; background: var(--ink); color: var(--paper); border-radius: 14px; padding: 10px 8px 10px 16px; box-shadow: var(--shadow); }
+.undo-bar p { margin: 0; flex: 1; font-size: 14px; min-width: 0; }
+.undo-actions { display: flex; flex: none; }
+.undo-actions button { border: 0; background: transparent; color: inherit; font-weight: 700; padding: 8px 10px; min-height: 40px; border-radius: 8px; text-decoration: underline; text-underline-offset: 3px; }
