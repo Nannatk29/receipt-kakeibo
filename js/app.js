@@ -1,5 +1,5 @@
 import { LiveScanner, prepareOCR } from './scanner.js';
-import { guessCategory } from './parser.js';
+import { guessCategory, nameKey, similarity } from './parser.js';
 import {
   PAYMENT_TYPES, BRANDS, NAME_SUGGESTIONS, METHOD_COLORS, typeLabel, isCardType,
   defaultMethods, migrateRecords, matchMethod, summarizeByMethod, methodLabel, nextColor,
@@ -279,14 +279,19 @@ function setPayHint(text, kind = 'ok') {
 }
 
 function itemRow(item = { name: '', price: '' }, tentative = false) {
-  const li = el('li', { class: tentative ? 'tentative' : '' });
+  const li = el('li', { class: [tentative ? 'tentative' : '', item.unsure ? 'unsure' : ''].join(' ').trim() });
+  if (item.orig != null) li.dataset.orig = item.orig; // 読み取ったときの品名(直した内容を覚えるため)
   const name = el('input', { type: 'text', class: 'name', value: item.name ?? '', placeholder: '品名', 'aria-label': '品名', autocomplete: 'off' });
   const price = el('input', { type: 'text', class: 'price', inputmode: 'numeric', value: item.price === '' || item.price == null ? '' : String(item.price), placeholder: '0', 'aria-label': '金額', autocomplete: 'off' });
+  const sign = el('button', { type: 'button', class: 'sign', 'aria-label': 'プラスとマイナスを切り替える(値引きはマイナス)' }, '±');
+  sign.addEventListener('click', () => { const n = toInt(price.value); if (n) { price.value = String(-n); price.dispatchEvent(new Event('input')); } else { price.value = '-'; price.focus(); } });
   const del = el('button', { type: 'button', class: 'del', 'aria-label': 'この行を削除' }, icon('M6 6l12 12M18 6L6 18'));
   del.addEventListener('click', () => { li.remove(); syncTotalHint(); ensureItemsPlaceholder(); });
-  price.addEventListener('input', () => { li.classList.toggle('neg', toInt(price.value) < 0); syncTotalHint(true); });
-  name.addEventListener('input', () => li.classList.remove('tentative'));
-  li.append(name, price, del);
+  price.addEventListener('input', () => { li.classList.toggle('neg', toInt(price.value) < 0); li.classList.remove('unsure'); syncTotalHint(true); });
+  name.addEventListener('input', () => { li.classList.remove('tentative', 'unsure'); });
+  // 金額欄に入ったら全選択して、そのまま打ち直せるようにする
+  price.addEventListener('focus', () => setTimeout(() => price.select(), 0));
+  li.append(name, price, sign, del);
   li.classList.toggle('neg', toInt(item.price) < 0);
   return li;
 }
@@ -303,6 +308,7 @@ function itemsFromForm() {
   return [...$('f-items').querySelectorAll('li:not(.none)')].map((li) => ({
     name: li.querySelector('.name').value.trim(),
     price: toInt(li.querySelector('.price').value),
+    orig: li.dataset.orig,
   })).filter((x) => x.name || x.price);
 }
 
@@ -314,11 +320,16 @@ function syncTotalHint(fromItems = false) {
   if (fromItems && !totalTouched && items.length) totalInput.value = String(sum);
   const total = toInt(totalInput.value);
   const hint = $('f-total-hint');
+  const fix = $('f-fix-diff');
+  fix.hidden = true;
   if (!items.length) { hint.textContent = ''; hint.classList.remove('mismatch'); return; }
   const tax = scanInfo?.taxOut;
   if (sum === total) { hint.textContent = `品目の合計 ${yen(sum)} と一致しています`; hint.classList.remove('mismatch'); }
   else if (tax != null && sum + tax === total) { hint.textContent = `品目 ${yen(sum)} + 外税 ${yen(tax)} = 合計`; hint.classList.remove('mismatch'); }
-  else { hint.textContent = `品目の合計は ${yen(sum)}(差額 ${yen(total - sum)})`; hint.classList.add('mismatch'); }
+  else {
+    hint.textContent = `品目の合計は ${yen(sum)}(差額 ${yen(total - sum)})`; hint.classList.add('mismatch');
+    if (total) { fix.hidden = false; fix.textContent = `差額 ${yen(total - sum)} の行を追加して合計に合わせる`; }
+  }
 }
 
 /** 新規の記録で最初に選んでおく支払方法 */
@@ -339,7 +350,7 @@ function openEditor(record, info = null) {
   const cat = r.category || 'その他';
   document.querySelectorAll('#f-cats input').forEach((i) => { i.checked = i.value === cat; });
   const ul = $('f-items');
-  ul.replaceChildren(...(r.items || []).map((it) => itemRow({ name: it.name, price: it.price }, !!it.adjusted)));
+  ul.replaceChildren(...(r.items || []).map((it) => itemRow({ name: it.name, price: it.price, orig: it.orig, unsure: it.unsure }, false)));
   ensureItemsPlaceholder();
   $('f-total').value = r.total != null ? String(r.total) : '';
   $('f-memo').value = r.memo || '';
@@ -410,12 +421,39 @@ function openEditor(record, info = null) {
 
 function closeEditor() { $('editor').close(); }
 
+// ---- 直した品名を覚える -------------------------------------------------------
+// 読み取りで崩れた品名(「たまこご」)を、ユーザーが直した品名(「たまご」)に、次回から自動で直す
+function applyNameFix(name) {
+  const fixes = prefs.data.nameFixes || {};
+  const key = nameKey(name);
+  if (fixes[key]) return { name: fixes[key], learned: true };
+  let best = null, bs = 0.8;
+  for (const [k, v] of Object.entries(fixes)) { const sc = similarity(k, key); if (sc >= bs) { best = v; bs = sc; } }
+  return best ? { name: best, learned: true } : { name, learned: false };
+}
+function learnNameFixes(items) {
+  const fixes = { ...(prefs.data.nameFixes || {}) };
+  let n = 0;
+  for (const it of items) {
+    if (!it.orig || !it.name || it.orig === it.name || it.price < 0) continue;
+    // 全く違う品名に書き換えたものは覚えない(別の商品に直した可能性がある)
+    if (similarity(it.orig, it.name) < 0.35) continue;
+    fixes[nameKey(it.orig)] = it.name; n++;
+  }
+  if (n) {
+    const keys = Object.keys(fixes);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete fixes[k]; // 200件まで
+    prefs.set('nameFixes', fixes);
+  }
+  return n;
+}
+
 // ---- AI で読み直す --------------------------------------------------------
 function aiConfigured() { return !!(prefs.data.aiUrl && prefs.data.aiToken); }
 let aiBusy = false;
 
 function setupAiRow() {
-  const has = !!scanInfo?.image;
+  const has = !!scanInfo?.image && aiConfigured(); // 設定していないときは出さない
   $('f-ai-row').hidden = !has;
   if (!has) return;
   $('f-ai').disabled = false;
@@ -506,6 +544,8 @@ function saveEditor(e) {
     source: editing?.source || (scanInfo ? 'scan' : 'manual'),
     demo: editing?.demo || undefined,
   };
+  const learnedN = scanInfo ? learnNameFixes(items) : 0;
+  for (const it of items) delete it.orig;
   const learn = learnableCue();
   if (learn && $('f-learn').checked) {
     if (learn.kind === 'last4') learn.m.last4 = learn.value;
@@ -517,7 +557,7 @@ function saveEditor(e) {
   closeEditor();
   month = date.slice(0, 7);
   render();
-  toast(scanInfo ? `${yen(total)} を記録しました` : '保存しました');
+  toast(scanInfo ? `${yen(total)} を記録しました${learnedN ? `(直した品名 ${learnedN}件を覚えました)` : ''}` : '保存しました');
 }
 
 // ---- 支払方法の管理 -------------------------------------------------------
@@ -887,7 +927,10 @@ async function finishScan() {
   try { image = await scanner?.captureHiRes(); } catch { image = null; }
   closeScan();
   if (!snap) return;
-  const confirmed = snap.items.filter((x) => x.confirmed).map((x) => ({ name: x.name, price: x.price, adjusted: x.adjusted }));
+  const confirmed = snap.items.filter((x) => x.confirmed).map((x) => {
+    const fixed = applyNameFix(x.name);
+    return { name: fixed.name, price: x.price, adjusted: x.adjusted, orig: x.name, unsure: !!x.adjusted || (x.conf ?? 100) < 70 || x.hits < 3, learned: fixed.learned };
+  });
   const candidates = snap.items.filter((x) => !x.confirmed).map((x) => ({ name: x.name, price: x.price }));
   const total = snap.total ?? (confirmed.length ? snap.sum : null);
   const record = {
@@ -1088,6 +1131,14 @@ function bind() {
     $('f-items').append(li);
     ensureItemsPlaceholder();
     li.querySelector('.name').focus();
+  });
+  $('f-fix-diff').addEventListener('click', () => {
+    const items = itemsFromForm();
+    const diff = toInt($('f-total').value) - items.reduce((a, x) => a + x.price, 0);
+    if (!diff) return;
+    const li = itemRow({ name: diff > 0 ? '(読み取れなかった品目)' : '(差額・値引き)', price: diff });
+    $('f-items').append(li); ensureItemsPlaceholder(); totalTouched = true; syncTotalHint();
+    li.querySelector('.name').focus(); li.querySelector('.name').select();
   });
   $('f-total').addEventListener('input', () => { totalTouched = true; syncTotalHint(); });
   $('f-delete').addEventListener('click', () => { $('f-confirm-del').hidden = false; });
