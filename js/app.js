@@ -302,9 +302,31 @@ function itemRow(item = { name: '', price: '' }, tentative = false) {
   name.addEventListener('input', () => { li.classList.remove('tentative', 'unsure'); });
   // 金額欄に入ったら全選択して、そのまま打ち直せるようにする
   price.addEventListener('focus', () => setTimeout(() => price.select(), 0));
-  li.append(name, price, sign, del);
+  // 並べ替えモードで出る操作: ▲▼ 行ごと上下、⇅ 下の行と金額だけ入れ替え
+  const mv = el('span', { class: 'mv' },
+    el('button', { type: 'button', 'aria-label': 'この行を上へ', onclick: () => moveRow(li, -1) }, '▲'),
+    el('button', { type: 'button', 'aria-label': 'この行を下へ', onclick: () => moveRow(li, 1) }, '▼'),
+    el('button', { type: 'button', class: 'swap', 'aria-label': '下の行と金額だけ入れ替える', onclick: () => swapPrice(li) }, '⇅ 金額'));
+  li.append(name, price, sign, del, mv);
   li.classList.toggle('neg', toInt(item.price) < 0);
   return li;
+}
+
+const itemRows = () => [...$('f-items').querySelectorAll('li:not(.none)')];
+function flash(li) { li.classList.remove('moved'); void li.offsetWidth; li.classList.add('moved'); li.scrollIntoView({ block: 'nearest' }); }
+function moveRow(li, d) {
+  const rows = itemRows(), i = rows.indexOf(li), t = rows[i + d];
+  if (!t) return;
+  if (d < 0) t.before(li); else t.after(li);
+  flash(li);
+}
+function swapPrice(li) {
+  const rows = itemRows(), t = rows[rows.indexOf(li) + 1];
+  if (!t) { toast('いちばん下の行です'); return; }
+  const a = li.querySelector('.price'), b = t.querySelector('.price');
+  [a.value, b.value] = [b.value, a.value];
+  for (const r of [li, t]) { r.classList.toggle('neg', toInt(r.querySelector('.price').value) < 0); r.classList.remove('unsure'); }
+  flash(li); flash(t); syncTotalHint();
 }
 
 function ensureItemsPlaceholder() {
@@ -422,6 +444,7 @@ function openEditor(record, info = null) {
   $('f-cands').open = false;
 
   setupAiRow();
+  $('f-items').classList.remove('reorder'); $('f-reorder').setAttribute('aria-pressed', 'false'); $('f-reorder').textContent = '並べ替え';
   $('f-delete').hidden = !(r.id);
   $('f-confirm-del').hidden = true;
   syncTotalHint();
@@ -1193,6 +1216,12 @@ function bind() {
   document.querySelectorAll('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
   document.querySelectorAll('dialog').forEach((d) => d.addEventListener('click', (e) => { if (e.target === d) d.close(); }));
   $('f-pay').addEventListener('change', () => { $('f-pay-field').classList.remove('need'); syncLearn(); });
+  $('f-reorder').addEventListener('click', () => {
+    const on = !$('f-items').classList.contains('reorder');
+    $('f-items').classList.toggle('reorder', on);
+    $('f-reorder').setAttribute('aria-pressed', String(on));
+    $('f-reorder').textContent = on ? '並べ替えを終わる' : '並べ替え';
+  });
   $('f-add-item').addEventListener('click', () => {
     const li = itemRow();
     $('f-items').append(li);

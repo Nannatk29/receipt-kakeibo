@@ -441,3 +441,14 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .undo-bar p { margin: 0; flex: 1; font-size: 14px; min-width: 0; }
 .undo-actions { display: flex; flex: none; }
 .undo-actions button { border: 0; background: transparent; color: inherit; font-weight: 700; padding: 8px 10px; min-height: 40px; border-radius: 8px; text-decoration: underline; text-underline-offset: 3px; }
+
+.items-tools { display: inline-flex; gap: 10px; }
+.items-edit .mv { display: none; }
+.items-edit.reorder li { grid-template-columns: 1fr 5.2em; row-gap: 2px; }
+.items-edit.reorder .sign, .items-edit.reorder .del { display: none; }
+.items-edit.reorder .mv { display: flex; grid-column: 1 / -1; gap: 6px; padding: 0 6px 4px 0; justify-content: flex-end; }
+.items-edit .mv button { min-height: 34px; min-width: 40px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; font-size: 14px; font-weight: 700; padding: 0 12px; }
+.items-edit .mv .swap { margin-left: auto; color: var(--accent); }
+.items-edit li.moved { animation: moved 0.9s ease-out; }
+@keyframes moved { from { background: var(--accent-soft); } }
+@media (prefers-reduced-motion: reduce) { .items-edit li.moved { animation: none; } }
