@@ -399,6 +399,7 @@ function openEditor(record, info = null) {
   }));
   $('f-cands').open = false;
 
+  setupAiRow();
   $('f-delete').hidden = !(r.id);
   $('f-confirm-del').hidden = true;
   syncTotalHint();
@@ -408,6 +409,72 @@ function openEditor(record, info = null) {
 }
 
 function closeEditor() { $('editor').close(); }
+
+// ---- AI で読み直す --------------------------------------------------------
+function aiConfigured() { return !!(prefs.data.aiUrl && prefs.data.aiToken); }
+let aiBusy = false;
+
+function setupAiRow() {
+  const has = !!scanInfo?.image;
+  $('f-ai-row').hidden = !has;
+  if (!has) return;
+  $('f-ai').disabled = false;
+  $('f-ai').textContent = 'AI で読み直す';
+  $('f-ai-note').textContent = aiConfigured()
+    ? 'レシートの画像を、設定した中継サーバー経由で Claude に送ります。'
+    : '使うには、設定の「AI で読み直す」で中継サーバーのアドレスと合言葉を入れてください。';
+  if (aiConfigured() && prefs.data.aiAuto && scanInfo && scanInfo.match === false) runAi();
+}
+
+async function runAi() {
+  if (aiBusy || !scanInfo?.image) return;
+  if (!aiConfigured()) { toast('設定で中継サーバーを登録してください'); return; }
+  aiBusy = true;
+  $('f-ai').disabled = true;
+  $('f-ai').textContent = '読み直しています…';
+  try {
+    const res = await fetch(prefs.data.aiUrl, { method: 'POST', headers: { 'X-Access-Token': prefs.data.aiToken, 'Content-Type': 'image/jpeg' }, body: scanInfo.image });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `エラー (${res.status})`);
+    applyAiResult(data);
+  } catch (e) {
+    $('f-ai-note').textContent = `AI で読み直せませんでした: ${e.message}`;
+    $('f-ai').textContent = 'もう一度 AI で読み直す';
+  } finally { aiBusy = false; $('f-ai').disabled = false; }
+}
+
+/** AI の結果を確認画面に反映する(金額は整数に直し、おかしな値は捨てる) */
+function applyAiResult(d) {
+  const num = (x) => { const n = Math.round(Number(String(x).replace(/[^\d.-]/g, ''))); return Number.isFinite(n) ? n : null; };
+  const items = (Array.isArray(d.items) ? d.items : []).map((i) => ({ name: String(i.name || '').slice(0, 60), price: num(i.price) })).filter((i) => i.price != null && i.price !== 0 && Math.abs(i.price) < 10000000);
+  const total = num(d.total);
+  if (!items.length && !total) throw new Error('品目も合計も読み取れませんでした');
+  if (d.store) $('f-store').value = String(d.store).slice(0, 60);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d.date || '')) $('f-date').value = d.date;
+  $('f-items').replaceChildren(...items.map((i) => itemRow(i)));
+  ensureItemsPlaceholder();
+  if (total) { $('f-total').value = String(total); totalTouched = true; }
+  const hint = {};
+  const pm = d.payment || {};
+  for (const k of ['type', 'service', 'brand', 'last4']) if (pm[k]) hint[k] = String(pm[k]);
+  if (hint.type) {
+    const match = matchMethod(hint, methods.list);
+    scanInfo.payHint = { ...scanInfo.payHint, ...hint };
+    scanInfo.payMatch = match;
+    if (match?.id) { renderPayPicker(match.id); setPayHint(`AI の読み取り(${match.reason})から「${methodLabel(methods.get(match.id))}」を選びました`, 'ok'); }
+    else if (match?.candidates) { renderPayPicker(null, match.candidates); setPayHint('AI の読み取りではカード払いのようです。どれで払ったか選んでください', 'warn'); }
+    syncLearn();
+  }
+  const sum = items.reduce((a, x) => a + x.price, 0);
+  const ok = total && sum === total;
+  const check = $('f-check');
+  check.hidden = false;
+  check.className = `check ${ok ? 'ok' : 'warn'}`;
+  check.replaceChildren(el('p', {}, ok ? `AI が読み直しました。品目の合計が合計 ${yen(total)} と一致しています。` : `AI が読み直しました。品目の合計 ${yen(sum)} と合計 ${yen(total || 0)} が一致しません。内容を確認してください。`));
+  syncTotalHint();
+  $('f-ai-note').textContent = 'AI の結果に置き換えました。内容を確認して保存してください。';
+  $('f-ai').textContent = 'もう一度 AI で読み直す';
+}
 
 function saveEditor(e) {
   e.preventDefault();
@@ -640,6 +707,7 @@ async function openScan() {
     overlay: $('overlay'),
     onUpdate: (snap) => renderTape(snap),
     onStatus: onScanStatus,
+    english: !!prefs.data.english,
   });
   try {
     await scanner.start();
@@ -813,8 +881,10 @@ function fmtDate(s) {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}(${WEEK[d.getDay()]})`;
 }
 
-function finishScan() {
+async function finishScan() {
   const snap = lastSnap;
+  let image = null;
+  try { image = await scanner?.captureHiRes(); } catch { image = null; }
   closeScan();
   if (!snap) return;
   const confirmed = snap.items.filter((x) => x.confirmed).map((x) => ({ name: x.name, price: x.price, adjusted: x.adjusted }));
@@ -828,7 +898,7 @@ function finishScan() {
     total,
   };
   const payMatch = matchMethod(snap.paymentHint, methods.list);
-  openEditor(record, { match: snap.match, total: snap.total, totalSource: snap.totalSource, taxOut: snap.taxOut, candidates, reconciled: !!snap.reconciled, payMatch, payHint: snap.paymentHint });
+  openEditor(record, { match: snap.match, total: snap.total, totalSource: snap.totalSource, taxOut: snap.taxOut, candidates, reconciled: !!snap.reconciled, payMatch, payHint: snap.paymentHint, image });
 }
 
 // ---- 設定・データ ---------------------------------------------------------
@@ -1031,7 +1101,12 @@ function bind() {
   $('m-del-cancel').addEventListener('click', () => { $('m-confirm-del').hidden = true; });
   $('m-del-ok').addEventListener('click', deleteMethod);
 
-  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; $('auto-torch').checked = !!prefs.data.torch; renderMethodList(); $('settings').showModal(); });
+  $('open-settings').addEventListener('click', () => { $('clear-confirm').hidden = true; $('auto-torch').checked = !!prefs.data.torch; $('ai-url').value = prefs.data.aiUrl || ''; $('ai-token').value = prefs.data.aiToken || ''; $('ai-auto').checked = !!prefs.data.aiAuto; $('english').checked = !!prefs.data.english; renderMethodList(); $('settings').showModal(); });
+  $('f-ai').addEventListener('click', runAi);
+  $('ai-url').addEventListener('change', (e) => { const v = e.target.value.trim(); prefs.set('aiUrl', /^https:\/\//.test(v) ? v : ''); if (v && !/^https:\/\//.test(v)) toast('https:// で始まるアドレスを入れてください'); });
+  $('ai-token').addEventListener('change', (e) => prefs.set('aiToken', e.target.value.trim()));
+  $('english').addEventListener('change', (e) => { prefs.set('english', e.target.checked); toast(e.target.checked ? '次の読み取りから英語も読みます(少し遅くなります)' : '次の読み取りから日本語だけ読みます'); });
+  $('ai-auto').addEventListener('change', (e) => prefs.set('aiAuto', e.target.checked));
   $('auto-torch').addEventListener('change', (e) => { prefs.set('torch', e.target.checked); });
   $('allow-zoom').addEventListener('change', (e) => { prefs.set('allowZoom', e.target.checked); applyZoomPref(); toast(e.target.checked ? '画面を拡大できるようにしました' : '画面を拡大しないようにしました'); });
   $('export-csv').addEventListener('click', exportCSV);
@@ -1102,4 +1177,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 // 一度でも読み取りを使った端末では、すぐ始められるよう OCR エンジンを裏で準備しておく
 let usedBefore = false;
 try { usedBefore = localStorage.getItem('receipt-kakeibo:ocr-used') === '1'; } catch { /* 無視 */ }
-if (usedBefore && window.isSecureContext) setTimeout(() => { prepareOCR().catch(() => {}); }, 1500);
+if (usedBefore && window.isSecureContext) setTimeout(() => { prepareOCR(undefined, !!prefs.data.english).catch(() => {}); }, 1500);

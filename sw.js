@@ -1,8 +1,8 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存し、文字認識の大きなファイルは初回に使ったときに保存する。
-const VERSION = 'v1.7.0';
+const VERSION = 'v1.8.0';
 const SHELL = `shell-${VERSION}`;
-const OCR = 'ocr-v7.0.0';
+const OCR = 'ocr-v7.0.1';
 const SHELL_FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'js/app.js', 'js/scanner.js', 'js/parser.js', 'js/preprocess.js', 'js/payments.js',

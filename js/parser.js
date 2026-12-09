@@ -62,15 +62,15 @@ export function similarity(a, b) {
 
 // 行の種類を判定するキーワード
 const KW = {
-  total: /(合計|総合計|お?買上げ?計|お買い?上げ?合計|ご?請求額|お支払い?金?額|税込計)/,
-  subtotal: /(小計)/,
+  total: /(\bTOTAL\b|\bTotal\b|AMOUNT DUE|Amount Due|BALANCE DUE|合計|総合計|お?買上げ?計|お買い?上げ?合計|ご?請求額|お支払い?金?額|税込計)/,
+  subtotal: /(小計|SUB ?TOTAL|Sub ?total|Sub-total)/,
   taxOut: /(外税|外消費税)/,
-  taxIn: /(内税|内消費税|消費税等|消費税額|税額)/,
+  taxIn: /(\bTAX\b|\bTax\b|\bVAT\b|GST|内税|内消費税|消費税等|消費税額|税額)/,
   taxBase: /(対象|課税|非課税|税率)/,
-  deposit: /(お?預り|お?預かり|預り金|お?釣り?|釣銭|おつり|釣り銭)/,
+  deposit: /(\bCHANGE\b|\bChange\b|TENDER|Tender|お?預り|お?預かり|預り金|お?釣り?|釣銭|おつり|釣り銭)/,
   payment: /(現金|クレジット|ｸﾚｼﾞｯﾄ|カード|デビット|電子マネー|PayPay|PAYPAY|楽天ペイ|d払い|au ?PAY|メルペイ|Suica|SUICA|PASMO|ICOCA|nanaco|WAON|楽天Edy|Edy|QUICPay|交通系|コード決済|バーコード決済|お支払|支払|残高|利用額|VISA|JCB|AMEX)/,
-  discount: /(値引|値引き|割引|割り引|クーポン|OFF|オフ|引$)/i,
-  meta: /(TEL|Tel|電話|FAX|領収|レシート|No[.:]|NO[.:]|登録番号|担当|レジ|責任者|点数|\d+点$|営業時間|従業員|資格者|販売者|ありがとう|有難う|有り難う|お買い?上げ|お待ち|お越し|ご来店|来店|いらっしゃいませ|毎度|本日も|お問い?合わせ|〒|http|www|伝票|取引|承認|会員|ポイント|pt|P残高|発行|再発行|お客様|お得|店舗|返品|交換|保管|控え)/i,
+  discount: /(値引|値引き|割引|割り引|クーポン|\bOFF\b|オフ|引$|DISCOUNT|Discount|COUPON|Coupon)/,
+  meta: /(TEL|Tel|電話|FAX|領収|レシート|No[.:]|NO[.:]|登録番号|担当|レジ|責任者|点数|\d+点$|営業時間|端末|スタッフ|承認|処理通番|通番|伝票|割引除外|ID\s*[:：]|STAFF|Staff|Terminal|TERMINAL|Receipt|RECEIPT|Thank|THANK|Invoice|INVOICE|Server|従業員|資格者|販売者|ありがとう|有難う|有り難う|お買い?上げ|お待ち|お越し|ご来店|来店|いらっしゃいませ|毎度|本日も|お問い?合わせ|〒|http|www|伝票|取引|承認|会員|ポイント|pt|P残高|発行|再発行|お客様|お得|店舗|返品|交換|保管|控え)/i,
 };
 
 // 支払方法の手がかり。英字は大文字小文字を区別する(「id」などの誤検出を避けるため)
@@ -158,6 +158,8 @@ const RE_PRICE_TAIL = /(?:^|[\s:])([-▲△]?)\s*(¥?)\s*((?:\d{1,3}(?:[,.]\d{3}
 const RE_QTY = /(\d+)\s*(個|コ|点|本|枚|袋|パック|P|ヶ)?\s*[xX×*@＠メ]\s*(単)?\s*¥?\s*\d+|単[^\d\s]{0,3}\s*¥?\s*\d+|@\s*¥?\s*\d+|\d+\s*(個|コ)\s*$/;
 // 数量の行から数字や記号を除いた残り(品名らしい文字がほとんど残らなければ数量の行)
 // 「21x」「2]X」「3コ×」のように「数字+×」で始まる行は、後ろが崩れていても数量の行
+// 「数量 19.82(L)」「単価 @156」のようなガソリンなどの数量・単価の行
+const RE_QTY_LABEL = /^\s*[|「!]?\s*(数量|単価|単\s*価|Qty|QTY|Unit ?[Pp]rice|@)\s*/;
 const RE_QTY_START = /^\s*\d{1,2}\s*[コ個点本枚\]|1lI]?\s*[xX×*メ]/;
 const qtyResidue = (s) => s.replace(/[\d\sxX×*@＠メコ個点本枚袋ヶ単_\-.,:;|¥]/g, '');
 
@@ -277,6 +279,8 @@ export function findDate(text, today = new Date()) {
   };
   let m = s.match(/(20\d{2})\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})/);
   if (m) return valid(+m[1], +m[2], +m[3]);
+  m = s.match(/(?:^|\D)(\d{1,2})\/(\d{1,2})\/(20\d{2})(?!\d)/); // 米国式 MM/DD/YYYY
+  if (m && +m[1] <= 12) return valid(+m[3], +m[1], +m[2]);
   m = s.match(/(令和|R)\s*(\d{1,2}|元)\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})/);
   if (m) return valid(2018 + (m[2] === '元' ? 1 : +m[2]), +m[3], +m[4]);
   m = s.match(/(?:^|\D)(\d{2})\s*[/.\-]\s*(\d{1,2})\s*[/.\-]\s*(\d{1,2})(?!\d)/);
@@ -387,7 +391,7 @@ export function parseFrame(lines, today = new Date()) {
     if (price) {
       const isDiscount = KW.discount.test(head) || price.negative;
       let name = cleanName(head);
-      const isQtyLine = (RE_QTY.test(head) && (!looksLikeName(name) || qtyResidue(head).length < 2)) || RE_QTY_START.test(head);
+      const isQtyLine = (RE_QTY.test(head) && (!looksLikeName(name) || qtyResidue(head).length < 2)) || RE_QTY_START.test(head) || RE_QTY_LABEL.test(head);
       if (isDiscount) {
         const value = price.value;
         if (value > 0 && value < 100000) {
@@ -425,7 +429,7 @@ export function parseFrame(lines, today = new Date()) {
     }
 
     // 価格のない行(「E新素肌感羽なし10枚*2」のように数量の書き方を含む品名もある)
-    if ((RE_QTY.test(text) && qtyResidue(text).length < 2) || RE_QTY_START.test(text)) { kind.kind = 'qty'; return; }
+    if ((RE_QTY.test(text) && qtyResidue(text).length < 2) || RE_QTY_START.test(text) || RE_QTY_LABEL.test(text)) { kind.kind = 'qty'; return; }
     const name = cleanName(text, true); // 「10枚*2」なども品名の一部として残す
     if (looksLikeName(name)) {
       if (!seenItem && out.items.length === 0 && conf >= 60 && !/\d{3,}/.test(name)) {

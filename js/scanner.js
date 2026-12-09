@@ -11,14 +11,17 @@ const OCR_WIDTH = 1000; // OCR に渡す画像の幅
 const OCR_MARGIN_X = 0.05;
 
 let workerPromise = null;
+let workerEnglish = false;
 /** Tesseract ワーカーを用意する(2回目以降は同じものを返す) */
-export function prepareOCR(onProgress) {
-  if (workerPromise) return workerPromise;
+export function prepareOCR(onProgress, english = false) {
+  if (workerPromise && workerEnglish === english) return workerPromise;
+  if (workerPromise) { const old = workerPromise; old.then((w) => w.terminate()).catch(() => {}); workerPromise = null; }
+  workerEnglish = english;
   let ready = false; // 準備が終わったら進捗は通知しない(認識中の進捗と混ざるため)
   workerPromise = (async () => {
     const T = window.Tesseract;
     if (!T) throw new Error('OCR エンジンを読み込めませんでした');
-    const worker = await T.createWorker('jpn', 1, {
+    const worker = await T.createWorker(english ? ['jpn', 'eng'] : 'jpn', 1, {
       workerPath: abs('vendor/tesseract/worker.min.js'),
       corePath: abs('vendor/tesseract/core'),
       langPath: abs('vendor/tesseract/lang'),
@@ -42,7 +45,8 @@ export class LiveScanner {
   /**
    * @param {{video:HTMLVideoElement, overlay:HTMLCanvasElement, onUpdate:Function, onStatus:Function}} opts
    */
-  constructor({ video, overlay, onUpdate, onStatus }) {
+  constructor({ video, overlay, onUpdate, onStatus, english = false }) {
+    this.english = english;
     this.video = video;
     this.overlay = overlay;
     this.onUpdate = onUpdate;
@@ -109,6 +113,23 @@ export class LiveScanner {
   }
 
   /** 画面上のガイド枠を、映像の画素座標に変換する(object-fit: cover を考慮) */
+  /**
+   * AI で読み直すために、枠の範囲を高解像度(幅 1600px)の JPEG で切り出す。
+   * 読み取りを止める前(映像が動いているうち)に呼ぶ。
+   */
+  async captureHiRes() {
+    const v = this.video;
+    if (!v.videoWidth) return null;
+    const g = this._guideRect();
+    const sw = Math.min(g.sw, v.videoWidth), sh = Math.min(g.sh, v.videoHeight);
+    const W = Math.min(1600, Math.round(sw));
+    const H = Math.round(sh * (W / sw));
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.getContext('2d').drawImage(v, Math.max(0, g.sx), Math.max(0, g.sy), sw, sh, 0, 0, W, H);
+    return new Promise((res) => c.toBlob((b) => res(b), 'image/jpeg', 0.88));
+  }
+
   _guideRect() {
     const v = this.video;
     const vw = v.videoWidth, vh = v.videoHeight;
@@ -132,7 +153,7 @@ export class LiveScanner {
     try {
       worker = await prepareOCR((m) => {
         if (m.status && m.progress != null) this.onStatus({ phase: 'loading', status: m.status, progress: m.progress });
-      });
+      }, !!this.english);
     } catch (e) {
       this.onStatus({ phase: 'error', message: e.message || String(e) });
       return;

@@ -148,6 +148,10 @@
     </header>
     <div class="sheet-body">
       <div class="check" id="f-check" hidden></div>
+      <div class="ai-row" id="f-ai-row" hidden>
+        <button class="btn ghost" type="button" id="f-ai">AI で読み直す</button>
+        <p class="note" id="f-ai-note"></p>
+      </div>
       <label class="field">
         <span>店名</span>
         <input id="f-store" type="text" autocomplete="off" placeholder="例: スーパーみどり 中央店">
@@ -215,9 +219,23 @@
           <input type="checkbox" id="allow-zoom">
           <span>2本指で画面を拡大できるようにする(オフのときは、3本指のスクリーンショット操作などで画面が拡大されません)</span>
         </label>
+        <label class="check-row" for="english">
+          <input type="checkbox" id="english">
+          <span>英語のレシートも読む(日本語のレシートの読み取りは少し遅くなります。英語が多いときだけオンにしてください)</span>
+        </label>
         <label class="check-row" for="auto-torch">
           <input type="checkbox" id="auto-torch">
           <span>読み取りを始めたらライトをつける(対応している機種のみ。暗い場所やレシートの影で読み取りにくいときに効果があります)</span>
+        </label>
+      </section>
+      <section>
+        <h3>AI で読み直す(任意)</h3>
+        <p class="note">端末内の読み取りで足りないとき、確認画面の「AI で読み直す」でレシートの画像を Claude に送って読み直せます。使うには、中継サーバー(<code>worker/</code> の手順で作ります)のアドレスと合言葉が必要です。設定しなければ画像は外に送られません。</p>
+        <label class="field"><span>中継サーバーのアドレス</span><input id="ai-url" type="url" inputmode="url" autocomplete="off" placeholder="https://receipt-kakeibo-ai.○○.workers.dev"></label>
+        <label class="field"><span>合言葉</span><input id="ai-token" type="password" autocomplete="off"></label>
+        <label class="check-row" for="ai-auto">
+          <input type="checkbox" id="ai-auto">
+          <span>合計が合わないときは、確認画面を開いたら自動で AI に読み直させる</span>
         </label>
       </section>
       <section>

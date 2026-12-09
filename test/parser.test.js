@@ -487,3 +487,14 @@ test('税率の読み違い(「19%」「60%」)で対象額を重ねて数えな
   assert.equal(s.total, 1512);
   assert.equal(s.match, true);
 });
+
+test('ガソリンの数量・単価の行や端末ID・承認番号の行を品目にしない', () => {
+  const r = parseFrame([L('端末取引ID:146361      ¥524'), L('スタッフ:10012      ¥10,012'), L('承認No. 0007760735     処理通番 33709'),
+    L('レギュラーガソリン P24    ¥3091'), L('数量      19.82(L)'), L('単価          @156')], today);
+  assert.deepEqual(r.items.map((i) => i.price), [3091]);
+});
+test('英語のレシート: Total / Tax / Change と MM/DD/YYYY', () => {
+  const r = parseFrame([L('12/06/2026 11:05'), L('Coffee Beans    ¥1,250'), L('Subtotal    ¥1,250'), L('Tax    ¥100'), L('Total    ¥1,350'), L('Change    ¥650')], new Date('2026-12-09'));
+  assert.equal(r.date.value, '2026-12-06');
+  assert.equal(r.total.value, 1350);
+});

@@ -110,3 +110,23 @@ npm start
 - このアプリのコード: MIT
 - Tesseract.js / tesseract.js-core: Apache License 2.0(`vendor/tesseract/LICENSE-*`)
 - 日本語学習データ(tessdata_best): Apache License 2.0
+
+## AI で読み直す(任意)
+
+端末内の文字認識(Tesseract)は、小さな印字や折り返しの多いレシートが苦手です。確認画面の「AI で読み直す」を使うと、レシートの画像を Claude(`claude-haiku-5-5`)に送って品目・金額・店名・支払方法を読み直せます。英語など日本語以外のレシートも読めます。
+
+画像は、あなたが用意した中継サーバー(Cloudflare Workers)経由で Anthropic の API に送られます。API キーは中継サーバーだけが持ち、アプリには入りません。設定しなければ画像は外に送られません。API の利用料はかかります(1枚あたり少額です)。
+
+### 中継サーバーの作り方
+
+1. [Cloudflare](https://dash.cloudflare.com/) に登録し、Workers & Pages → Create → Worker を作る(名前は `receipt-kakeibo-ai` など)。
+2. 編集画面に `worker/index.js` の内容を貼って Deploy する。
+3. Settings → Variables and Secrets に次を追加する(Secret で)。
+   - `ANTHROPIC_API_KEY`: [Anthropic Console](https://console.anthropic.com/) で作った API キー
+   - `ACCESS_TOKEN`: 自分で決めた長い合言葉(他人に使われないために必須)
+   - 任意で `ALLOWED_ORIGIN`: `https://nannatk29.github.io`
+4. 表示された `https://○○.workers.dev` のアドレスと、手順3の合言葉を、アプリの歯車 →「AI で読み直す」に入れる。
+
+「合計が合わないときは自動で AI に読み直させる」をオンにすると、合計が一致しなかったときだけ確認画面で自動的に送ります。
+
+英語のレシートを端末内だけで読みたいときは、歯車 →「英語のレシートも読む」をオンにします(読み取りは少し遅くなります。金額は円のみ対応で、ドルなどの小数には対応していません)。
